@@ -196,6 +196,18 @@ static const BYTE kPrologueV08[] = {
     0x48, 0x83, 0xEC, 0x70,                   // sub rsp, 0x70
     0x48, 0x8D, 0x6C, 0x24, 0x70              // lea rbp, [rsp + 0x70]
 };
+// Custom release builds (larp.exe rebuilt with target-cpu=x86-64-v3) use a
+// wider frame for the same stub: sub rsp, 0x90; lea rbp, [rsp + 0x80].
+static const BYTE kTailV08Wide[] = {
+    0xB8, 0x32, 0x00, 0x07, 0x80,             // mov eax, 0x80070032 (NOT_SUPPORTED)
+    0x48, 0x81, 0xC4, 0x90, 0x00, 0x00, 0x00, // add rsp, 0x90
+    0x5D, 0xC3                                // pop rbp; ret
+};
+static const BYTE kPrologueV08Wide[] = {
+    0x55,                                     // push rbp
+    0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00, // sub rsp, 0x90
+    0x48, 0x8D, 0xAC, 0x24, 0x80, 0x00, 0x00, 0x00 // lea rbp, [rsp + 0x80]
+};
 static const BYTE kTailV06[] = {
     0xB8, 0x32, 0x00, 0x07, 0x80,             // mov eax, 0x80070032 (NOT_SUPPORTED)
     0x48, 0x81, 0xC4, 0x90, 0x00, 0x00, 0x00, // add rsp, 0x90
@@ -236,12 +248,13 @@ static bool PatchImage() {
     if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
     BYTE* end = base + nt->OptionalHeader.SizeOfImage;
 
-    for (int pass = 0; pass < 2; ++pass) {
-        const bool v08 = (pass == 0);
-        const BYTE* tail = v08 ? kTailV08 : kTailV06;
-        const size_t tailLen = v08 ? sizeof(kTailV08) : sizeof(kTailV06);
-        const BYTE* prologue = v08 ? kPrologueV08 : kPrologueV06;
-        const size_t prologueLen = v08 ? sizeof(kPrologueV08) : sizeof(kPrologueV06);
+    for (int pass = 0; pass < 3; ++pass) {
+        const bool v08 = (pass != 2); // both 0.8 shapes search back for the prologue
+        const BYTE* tail = pass == 0 ? kTailV08 : (pass == 1 ? kTailV08Wide : kTailV06);
+        const size_t tailLen = pass == 0 ? sizeof(kTailV08) : (pass == 1 ? sizeof(kTailV08Wide) : sizeof(kTailV06));
+        const BYTE* prologue = pass == 0 ? kPrologueV08 : (pass == 1 ? kPrologueV08Wide : kPrologueV06);
+        const size_t prologueLen = pass == 0 ? sizeof(kPrologueV08) : (pass == 1 ? sizeof(kPrologueV08Wide) : sizeof(kPrologueV06));
+        const char* shape = pass == 0 ? "v0.8" : (pass == 1 ? "v0.8-wide" : "v0.6");
         MEMORY_BASIC_INFORMATION mbi{};
         BYTE* p = base;
         while (p < end && VirtualQuery(p, &mbi, sizeof(mbi))) {
@@ -265,7 +278,7 @@ static bool PatchImage() {
                             if (memcmp(cand, prologue, prologueLen) == 0) stub = cand;
                         }
                     }
-                    if (stub) return PatchStub(base, stub, v08 ? "v0.8" : "v0.6");
+                    if (stub) return PatchStub(base, stub, shape);
                 }
             }
             p = (BYTE*)mbi.BaseAddress + mbi.RegionSize;
